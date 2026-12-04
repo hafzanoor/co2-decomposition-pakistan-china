@@ -1,15 +1,19 @@
-country,period,co2_change_%,gdp_change_%,elasticity,state
-Pakistan,1990–1995,23.949,29.958,0.799,Weak decoupling
-Pakistan,1995–2000,24.68,21.973,1.123,Expansive coupling
-Pakistan,2000–2005,23.499,39.439,0.596,Weak decoupling
-Pakistan,2005–2010,10.531,25.634,0.411,Weak decoupling
-Pakistan,2010–2015,-3.139,25.492,-0.123,Strong decoupling
-Pakistan,2015–2020,69.633,18.915,3.681,Expansive negative decoupling
-Pakistan,2020–2022,-16.248,9.718,-1.672,Strong decoupling
-China,1990–1995,31.962,42.092,0.759,Weak decoupling
-China,1995–2000,7.63,23.756,0.321,Weak decoupling
-China,2000–2005,62.14,44.522,1.396,Expansive negative decoupling
-China,2005–2010,47.236,49.47,0.955,Expansive coupling
-China,2010–2015,14.139,42.324,0.334,Weak decoupling
-China,2015–2020,8.784,31.968,0.275,Weak decoupling
-China,2020–2022,9.268,11.652,0.795,Weak decoupling
+country,period,dC%,dG%,e,state
+Pakistan,1990-1995,23.949,25.378,0.944,Expansive coupling
+Pakistan,1995-2000,24.68,17.383,1.42,Expansive negative decoupling
+Pakistan,2000-2005,23.499,29.657,0.792,Weak decoupling
+Pakistan,2005-2010,10.531,18.8,0.56,Weak decoupling
+Pakistan,2010-2015,-3.139,19.802,-0.159,Strong decoupling
+Pakistan,2015-2020,69.633,19.553,3.561,Expansive negative decoupling
+Pakistan,2020-2024,-14.262,14.565,-0.979,Strong decoupling
+Pakistan,2020-2022,-16.248,11.603,-1.4,Strong decoupling
+Pakistan,2022-2024,2.371,2.654,0.893,Expansive coupling
+China,1990-1995,31.962,78.797,0.406,Weak decoupling
+China,1995-2000,7.63,51.747,0.147,Weak decoupling
+China,2000-2005,62.14,59.946,1.037,Expansive coupling
+China,2005-2010,47.236,70.669,0.668,Weak decoupling
+China,2010-2015,14.139,46.287,0.305,Weak decoupling
+China,2015-2020,8.784,32.261,0.272,Weak decoupling
+China,2020-2024,17.46,23.89,0.731,Weak decoupling
+China,2020-2022,9.268,11.973,0.774,Weak decoupling
+China,2022-2024,7.498,10.643,0.704,Weak decoupling

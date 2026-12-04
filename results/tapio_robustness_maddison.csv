@@ -1,0 +1,15 @@
+country,period,e_WB,state_WB,e_Maddison,state_Maddison,changed
+Pakistan,1990-1995,0.944,Expansive coupling,0.799,Weak decoupling,True
+Pakistan,1995-2000,1.42,Expansive negative decoupling,1.123,Expansive coupling,True
+Pakistan,2000-2005,0.792,Weak decoupling,0.596,Weak decoupling,False
+Pakistan,2005-2010,0.56,Weak decoupling,0.411,Weak decoupling,False
+Pakistan,2010-2015,-0.159,Strong decoupling,-0.123,Strong decoupling,False
+Pakistan,2015-2020,3.561,Expansive negative decoupling,3.681,Expansive negative decoupling,False
+Pakistan,2020-2022,-1.4,Strong decoupling,-1.672,Strong decoupling,False
+China,1990-1995,0.406,Weak decoupling,0.759,Weak decoupling,False
+China,1995-2000,0.147,Weak decoupling,0.321,Weak decoupling,False
+China,2000-2005,1.037,Expansive coupling,1.396,Expansive negative decoupling,True
+China,2005-2010,0.668,Weak decoupling,0.955,Expansive coupling,True
+China,2010-2015,0.305,Weak decoupling,0.334,Weak decoupling,False
+China,2015-2020,0.272,Weak decoupling,0.275,Weak decoupling,False
+China,2020-2022,0.774,Weak decoupling,0.795,Weak decoupling,False

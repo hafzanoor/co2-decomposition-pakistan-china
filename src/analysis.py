@@ -1,320 +1,222 @@
-"""
-What drives CO2 emissions in Pakistan and China, 1990-2022?
-
-1. Kaya identity:  C = P x (G/P) x (E/G) x (C/E)
-       C = fossil-fuel CO2 (coal + oil + gas), Mt
-       P = population, G = GDP (int.-$ 2011 prices), E = primary energy (TWh)
-2. LMDI-I additive decomposition of the change in C into four effects:
-       population, affluence (GDP per person), energy intensity (energy per GDP),
-       carbon intensity of energy (CO2 per unit of energy).
-3. Tapio decoupling elasticity between GDP growth and CO2 growth.
-4. Illustrative scenarios for Pakistan to 2035.
-
-Data: Our World in Data CO2 dataset (Global Carbon Budget 2026, Maddison Project 2023,
-      EIA / Energy Institute energy data). GDP ends in 2022, so the analysis ends there.
-
-Output: results/*.csv, results/summary.json, figures/01-06_*.png
-"""
+"""Kaya-LMDI analysis of fossil CO2 in Pakistan and China, 1990-2024.
+Run from the repository root:  python src/analysis.py
+Outputs: results/*.csv, results/summary.json, figures/fig1-fig6, data/processed/kaya_factors.csv.
+GDP: World Bank WDI, GDP PPP constant 2021 international $ (NY.GDP.MKTP.PP.KD), retrieved Dec 2026.
+Emissions, energy, population: Our World in Data CO2 dataset (GCB 2025, EI/EIA, UN WPP).
+Robustness: the 1990-2022 decomposition is repeated with Maddison GDP (OWID)."""
 import json
 from pathlib import Path
-
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
-import style
+HERE = Path(__file__).resolve().parents[1]
+FIG = HERE / "figures"; FIG.mkdir(exist_ok=True)
+RES = HERE / "results"; RES.mkdir(exist_ok=True)
+raw = pd.read_csv(HERE / "data/raw/owid_pakistan_china.csv")           # has OWID 'gdp' = Maddison
+raw["C"] = raw[["coal_co2", "oil_co2", "gas_co2"]].sum(axis=1)
+wb = pd.read_csv(HERE / "data/raw/wb_gdp_ppp_const2021.csv")
+d = raw.rename(columns={"gdp": "gdp_mad"}).merge(wb.rename(columns={"gdp_wb": "gdp"}), on=["country", "year"], how="left")
 
-ROOT = Path(__file__).resolve().parents[1]
-FIG, RES, PROC = ROOT / "figures", ROOT / "results", ROOT / "data" / "processed"
-for p in (FIG, RES, PROC):
-    p.mkdir(parents=True, exist_ok=True)
-style.apply()
-
-COUNTRIES = ["Pakistan", "China"]
-PEERS = ["Pakistan", "China", "India", "Bangladesh"]
-START, END = 1990, 2022
-PERIODS = [(1990, 1995), (1995, 2000), (2000, 2005), (2005, 2010),
-           (2010, 2015), (2015, 2020), (2020, 2022)]
-FACTORS = {"pop": "Population", "aff": "Affluence (GDP per person)",
-           "ei": "Energy intensity (energy per GDP)", "ci": "Carbon intensity (CO₂ per energy)"}
-FACTOR_COLORS = {"pop": style.VIOLET, "aff": style.ORANGE, "ei": style.BLUE, "ci": style.AQUA}
-PEER_COLORS = {"Pakistan": style.AQUA, "China": style.ORANGE, "India": style.BLUE, "Bangladesh": style.VIOLET}
-
-
-# ------------------------------------------------------------------ data
-def load():
-    d = pd.read_csv(ROOT / "data/raw/owid_co2_subset.csv")
-    d["fossil_co2"] = d[["coal_co2", "oil_co2", "gas_co2"]].sum(axis=1, min_count=3)
-    d["gdp_per_capita"] = d["gdp"] / d["population"]
-    d["co2_per_gdp"] = d["co2"] * 1e9 / d["gdp"]                                     # kg CO2 per $
-    return d
+C = ["Pakistan", "China"]
+F = ["pop", "aff", "ei", "ci"]
+START, END = 1990, 2024
+PER = [(1990, 1995), (1995, 2000), (2000, 2005), (2005, 2010), (2010, 2015), (2015, 2020), (2020, 2024)]
+EXTRA = [(2020, 2022), (2022, 2024)]
 
 
-def kaya(d, country):
-    s = d[(d.country == country) & d.year.between(START, END)].set_index("year")
-    k = pd.DataFrame({
-        "C": s["fossil_co2"],
-        "pop": s["population"],
-        "aff": s["gdp"] / s["population"],
-        "ei": s["primary_energy_consumption"] / s["gdp"],
-        "ci": s["fossil_co2"] / s["primary_energy_consumption"],
-        "gdp": s["gdp"],
-    })
-    assert k.notna().all().all(), f"missing data for {country}"
-    # identity check: C must equal the product of the four factors
-    prod = k["pop"] * k["aff"] * k["ei"] * k["ci"]
-    assert np.allclose(prod, k["C"]), "Kaya identity does not hold"
+def kaya(c, gdpcol="gdp", end=END):
+    s = d[(d.country == c) & d.year.between(START, end)].set_index("year")
+    k = pd.DataFrame({"C": s.C, "pop": s.population, "aff": s[gdpcol] / s.population,
+                      "ei": s.primary_energy_consumption / s[gdpcol],
+                      "ci": s.C / s.primary_energy_consumption, "gdp": s[gdpcol], "E": s.primary_energy_consumption})
+    assert k.notna().all().all(), c
+    assert np.allclose(k["pop"] * k.aff * k.ei * k.ci, k.C)
     return k
 
 
-# ------------------------------------------------------------------ LMDI
-def short(p):
-    a, b = p.split("–")
-    return f"{a}–{b[2:]}"
+L = lambda a, b: (a - b) / (np.log(a) - np.log(b)) if a != b else a
 
 
-def logmean(a, b):
-    return (a - b) / (np.log(a) - np.log(b)) if a != b else a
+def lmdi(k, a, b):
+    w = L(k.at[b, "C"], k.at[a, "C"])
+    e = {f: w * np.log(k.at[b, f] / k.at[a, f]) for f in F}
+    e["total"] = k.at[b, "C"] - k.at[a, "C"]
+    e["residual"] = e["total"] - sum(e[f] for f in F)
+    return e
 
 
-def lmdi(k, y0, y1):
-    c0, c1 = k.at[y0, "C"], k.at[y1, "C"]
-    w = logmean(c1, c0)
-    eff = {f: w * np.log(k.at[y1, f] / k.at[y0, f]) for f in FACTORS}
-    eff["total"] = c1 - c0
-    eff["residual"] = eff["total"] - sum(eff[f] for f in FACTORS)
-    return eff
-
-
-# ------------------------------------------------------------------ Tapio decoupling
 def tapio(dc, dg):
-    """dc, dg = relative changes in CO2 and GDP. Returns (elasticity, state)."""
-    e = dc / dg if dg != 0 else np.nan
+    e = dc / dg
     if dg > 0:
-        if dc < 0:
-            state = "Strong decoupling"
-        elif e < 0.8:
-            state = "Weak decoupling"
-        elif e <= 1.2:
-            state = "Expansive coupling"
-        else:
-            state = "Expansive negative decoupling"
+        st = "Strong decoupling" if dc < 0 else "Weak decoupling" if e < 0.8 else "Expansive coupling" if e <= 1.2 else "Expansive negative decoupling"
     else:
-        if dc > 0:
-            state = "Strong negative decoupling"
-        elif e > 1.2:
-            state = "Recessive decoupling"
-        elif e >= 0.8:
-            state = "Recessive coupling"
-        else:
-            state = "Weak negative decoupling"
-    return e, state
+        st = "Strong negative decoupling" if dc > 0 else "Recessive decoupling" if e > 1.2 else "Recessive coupling" if e >= 0.8 else "Weak negative decoupling"
+    return e, st
 
 
-# ------------------------------------------------------------------ scenarios (Pakistan)
-def scenarios(k, base=2022, horizon=2035, trend_from=2010):
-    n = base - trend_from
-    g = {f: (k.at[base, f] / k.at[trend_from, f]) ** (1 / n) - 1 for f in FACTORS}
-    defs = {
-        "Trend (2010–22 rates continue)": dict(g),
-        "Efficiency push": {**g, "ei": -0.025},
-        "Efficiency + clean energy": {**g, "ei": -0.025, "ci": -0.015},
-    }
-    years = np.arange(base, horizon + 1)
-    out = {}
-    for name, rates in defs.items():
-        vals = []
-        for y in years:
-            t = y - base
-            vals.append(k.at[base, "C"] * np.prod([(1 + rates[f]) ** t for f in FACTORS]))
-        out[name] = pd.Series(vals, index=years)
-    return pd.DataFrame(out), g, defs
+K = {c: kaya(c) for c in C}
+(HERE / "data/processed").mkdir(parents=True, exist_ok=True)
+pd.concat([K[c].assign(country=c) for c in C]).reset_index().to_csv(HERE / "data/processed/kaya_factors.csv", index=False)
+rows, dec = [], []
+for c in C:
+    for a, b in PER + EXTRA + [(START, END)]:
+        rows.append({"country": c, "period": f"{a}-{b}", **lmdi(K[c], a, b)})
+        if (a, b) != (START, END):
+            dc = K[c].at[b, "C"] / K[c].at[a, "C"] - 1
+            dg = K[c].at[b, "gdp"] / K[c].at[a, "gdp"] - 1
+            e, st = tapio(dc, dg)
+            dec.append({"country": c, "period": f"{a}-{b}", "dC%": dc * 100, "dG%": dg * 100, "e": e, "state": st})
+lm = pd.DataFrame(rows); dec = pd.DataFrame(dec)
+assert lm.residual.abs().max() < 1e-8
+pd.set_option("display.width", 220)
+print(lm.round(2).to_string()); print(dec.round(3).to_string())
 
+# robustness: Maddison GDP 1990-2022 (should reproduce repository results)
+rob = {}
+for c in C:
+    km = kaya(c, "gdp_mad", 2022); r = lmdi(km, 1990, 2022)
+    rob[c] = {f: r[f] / r["total"] * 100 for f in F}
+    kw = kaya(c, "gdp", 2022); r2 = lmdi(kw, 1990, 2022)
+    rob[c + "_WB_1990_2022"] = {f: r2[f] / r2["total"] * 100 for f in F}
+print("robustness", json.dumps(rob, indent=1))
 
-# ------------------------------------------------------------------ figures
-def fig_trends(d):
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-    for c in PEERS:
-        s = d[(d.country == c) & d.year.between(START, 2024)]
-        axes[0].plot(s.year, s.co2_per_capita, color=PEER_COLORS[c], lw=2 if c in COUNTRIES else 1.3, label=c)
-        s2 = s[s.year <= END]
-        axes[1].plot(s2.year, s2.co2_per_gdp, color=PEER_COLORS[c], lw=2 if c in COUNTRIES else 1.3, label=c)
-    axes[0].set_title("CO₂ per person")
-    axes[0].set_ylabel("tonnes CO₂ per person")
-    axes[1].set_title("CO₂ per unit of GDP (carbon intensity of the economy)")
-    axes[1].set_ylabel("kg CO₂ per international-$ (2011)")
-    for ax in axes:
-        ax.set_ylim(0, None)
-    axes[0].legend(loc="upper left")
-    fig.tight_layout()
-    fig.savefig(FIG / "01_per_capita_and_intensity.png")
-    plt.close(fig)
+# robustness: Tapio classification with Maddison vs World Bank GDP, 1990-2022 periods
+PER22 = [(1990, 1995), (1995, 2000), (2000, 2005), (2005, 2010), (2010, 2015), (2015, 2020), (2020, 2022)]
+tap_rob = []
+for c in C:
+    km = kaya(c, "gdp_mad", 2022); kw = kaya(c, "gdp", 2022)
+    for a_, b_ in PER22:
+        dc = kw.at[b_, "C"] / kw.at[a_, "C"] - 1
+        ew, sw = tapio(dc, kw.at[b_, "gdp"] / kw.at[a_, "gdp"] - 1)
+        em, sm = tapio(dc, km.at[b_, "gdp"] / km.at[a_, "gdp"] - 1)
+        tap_rob.append({"country": c, "period": f"{a_}-{b_}", "e_WB": ew, "state_WB": sw, "e_Maddison": em, "state_Maddison": sm, "changed": sw != sm})
+tap_rob = pd.DataFrame(tap_rob); print(tap_rob.round(2).to_string())
+tap_rob.round(3).to_csv(RES / "tapio_robustness_maddison.csv", index=False)
 
+ex = {}
+for c in C:
+    k = K[c]; full = lm[(lm.country == c) & (lm.period == f"{START}-{END}")].iloc[0]
+    n = END - START
+    ex[c] = {"C1990": k.at[START, "C"], "C2022": k.at[2022, "C"], "C2023": k.at[2023, "C"], "C2024": k.at[END, "C"],
+             "ratio": k.at[END, "C"] / k.at[START, "C"], "cagr_C%": ((k.at[END, "C"] / k.at[START, "C"]) ** (1 / n) - 1) * 100,
+             "pop_ratio": k.at[END, "pop"] / k.at[START, "pop"], "aff_ratio": k.at[END, "aff"] / k.at[START, "aff"],
+             "gdp_ratio": k.at[END, "gdp"] / k.at[START, "gdp"],
+             "ei_change%": (k.at[END, "ei"] / k.at[START, "ei"] - 1) * 100,
+             "ci_change%": (k.at[END, "ci"] / k.at[START, "ci"] - 1) * 100,
+             "share%": {f: full[f] / full.total * 100 for f in F}, "full_Mt": {f: full[f] for f in F + ["total"]},
+             "ci": {y: round(k.at[y, "ci"], 3) for y in [1990, 2011, 2015, 2020, 2022, 2023, 2024]},
+             "gdp_growth%": {f"{a}-{b}": (k.at[b, "gdp"] / k.at[a, "gdp"] - 1) * 100 for a, b in [(2021, 2022), (2022, 2023), (2023, 2024), (2022, 2024)]},
+             "C_growth%": {f"{a}-{b}": (k.at[b, "C"] / k.at[a, "C"] - 1) * 100 for a, b in [(2021, 2022), (2022, 2023), (2023, 2024), (2022, 2024)]},
+             "E_growth%": {f"{a}-{b}": (k.at[b, "E"] / k.at[a, "E"] - 1) * 100 for a, b in [(2021, 2022), (2022, 2024)]}}
+for c in C:
+    s = d[d.country == c].set_index("year")
+    ex[c]["coal_share%"] = {y: round(s.coal_co2[y] / s.C[y] * 100, 1) for y in [1990, 2010, 2015, 2020, 2021, 2022, 2023, 2024]}
+    ex[c]["coal_co2"] = {y: s.coal_co2[y] for y in [2015, 2020, 2022, 2024]}
+pk = lm[(lm.country == "Pakistan") & (lm.period == "2015-2020")].iloc[0]
+ex["Pakistan"]["ci_share_2015_20%"] = pk.ci / pk.total * 100
+ex["pc2024"] = d[d.year == 2024].set_index("country").co2_per_capita.to_dict()
 
-def fig_indexed(kd):
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4), sharey=False)
-    names = {"C": "Fossil CO₂", "pop": "Population", "aff": "GDP per person",
-             "ei": "Energy per GDP", "ci": "CO₂ per energy"}
-    cols = {"C": style.TEXT, **FACTOR_COLORS}
-    for ax, c in zip(axes, COUNTRIES):
-        k = kd[c]
-        for f in ["C", "pop", "aff", "ei", "ci"]:
-            ax.plot(k.index, k[f] / k[f].iloc[0] * 100, color=cols[f], lw=2.4 if f == "C" else 1.6, label=names[f])
-        ax.axhline(100, color=style.TEXT_2, lw=0.8)
-        ax.set_title(f"{c}: Kaya factors (1990 = 100)")
-        ax.set_yscale("log")
-        ax.set_yticks([50, 100, 200, 400, 800])
-        ax.set_yticklabels(["50", "100", "200", "400", "800"])
-        ax.yaxis.set_minor_formatter(plt.NullFormatter())
-    axes[0].set_ylabel("Index, 1990 = 100 (log scale)")
-    axes[1].legend(loc="upper left")
-    fig.tight_layout()
-    fig.savefig(FIG / "02_kaya_factors_indexed.png")
-    plt.close(fig)
+# scenarios: trend 2010-2024, base 2024
+kp = K["Pakistan"]; T0 = 2010; nT = END - T0
+g = {f: (kp.at[END, f] / kp.at[T0, f]) ** (1 / nT) - 1 for f in F}
+sc = {"Trend": dict(g), "Efficiency": {**g, "ei": -0.030}, "Efficiency+clean": {**g, "ei": -0.030, "ci": -0.015}}
+yrs = np.arange(END, 2036)
+S = pd.DataFrame({nm: [kp.at[END, "C"] * np.prod([(1 + r[f]) ** (y - END) for f in F]) for y in yrs] for nm, r in sc.items()}, index=yrs)
+ex["trend_rates%"] = {f: g[f] * 100 for f in F}
+ex["scen2030"] = S.loc[2030].to_dict(); ex["scen2035"] = S.loc[2035].to_dict()
+ex["gdp_trend%"] = ((kp.at[END, "gdp"] / kp.at[T0, "gdp"]) ** (1 / nT) - 1) * 100
+print(json.dumps(ex, indent=1, default=float))
 
+lm.round(2).to_csv(RES / "lmdi_decomposition.csv", index=False)
+dec.round(3).to_csv(RES / "tapio_decoupling.csv", index=False)
+S.round(1).to_csv(RES / "pakistan_scenarios.csv", index_label="year")
+json.dump({"extra": ex, "robustness_pct": rob}, open(RES / "summary.json", "w"), indent=1, default=float)
 
-def fig_lmdi(lm):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 4.6))
-    for ax, c in zip(axes, COUNTRIES):
-        t = lm[(lm.country == c) & (lm.period != f"{START}–{END}")].set_index("period")
-        x = np.arange(len(t))
-        pos = np.zeros(len(t)); neg = np.zeros(len(t))
-        for f in FACTORS:
-            v = t[f].values
-            bottom = np.where(v >= 0, pos, neg)
-            ax.bar(x, v, bottom=bottom, color=FACTOR_COLORS[f], width=0.62,
-                   edgecolor=style.SURFACE, lw=1.5, label=FACTORS[f])
-            pos += np.where(v >= 0, v, 0); neg += np.where(v < 0, v, 0)
-        ax.scatter(x, t["total"], color=style.TEXT, zorder=5, s=28, label="Net change in CO₂")
-        ax.axhline(0, color=style.TEXT_2, lw=0.8)
-        ax.set_xticks(x, [short(p) for p in t.index], fontsize=8.5)
-        ax.grid(axis="x", visible=False)
-        ax.set_title(f"{c}: what changed fossil CO₂")
-        ax.set_ylabel("Change in CO₂ (Mt)")
-    h, l = axes[0].get_legend_handles_labels()
-    fig.tight_layout(rect=(0, 0.08, 1, 1))
-    fig.legend(h, l, loc="lower center", ncol=5, fontsize=8.5)
-    fig.savefig(FIG / "03_lmdi_decomposition_by_period.png")
-    plt.close(fig)
+# ================= figures
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 8.5, "axes.spines.top": False,
+                     "axes.spines.right": False, "axes.titlesize": 9, "axes.titleweight": "bold",
+                     "legend.frameon": False, "savefig.dpi": 300, "savefig.bbox": "tight"})
+COL = {"pop": "#7B5EA7", "aff": "#E07B39", "ei": "#2F6DB5", "ci": "#2A9D8F"}
+NAME = {"pop": "Population", "aff": "Affluence (GDP per person)", "ei": "Energy intensity (energy/GDP)", "ci": "Carbon intensity (CO$_2$/energy)"}
+PC = {"Pakistan": "#2A9D8F", "China": "#E07B39", "India": "#2F6DB5", "Bangladesh": "#7B5EA7", "World": "#444444"}
+lab = lambda a, b: f"{str(a)[2:]}–{str(b)[2:]}"
 
+peers = pd.read_csv(HERE / "data/raw/owid_peers_per_capita.csv").set_index("year")
+fig, ax = plt.subplots(figsize=(6.3, 3.0))
+for c in ["China", "Pakistan"]:
+    s = d[d.country == c].set_index("year").co2_per_capita
+    ax.plot(s.index, s.values, color=PC[c], lw=2, label=c)
+for c in ["India", "Bangladesh", "World"]:
+    ax.plot(peers.index, peers[c], color=PC[c], lw=1.2, ls="--" if c == "World" else "-", label=c)
+ax.set_ylabel("t CO$_2$ per person"); ax.set_xlim(1990, 2024); ax.set_ylim(0, None)
+ax.legend(ncol=5, loc="upper left", fontsize=7.5)
+fig.savefig(FIG / "fig1_per_capita.png"); plt.close(fig)
 
-def fig_lmdi_share(lm):
-    full = lm[lm.period == f"{START}–{END}"].set_index("country")
-    fig, ax = plt.subplots(figsize=(9, 3.6))
-    y = np.arange(len(COUNTRIES))
-    for i, c in enumerate(COUNTRIES):
-        r = full.loc[c]
-        pct = {f: r[f] / r["total"] * 100 for f in FACTORS}
-        left_pos, left_neg = 0, 0
-        for f in FACTORS:
-            v = pct[f]
-            start = left_pos if v >= 0 else left_neg + v
-            ax.barh(i, abs(v), left=start, color=FACTOR_COLORS[f], height=0.55,
-                    edgecolor=style.SURFACE, lw=1.5, label=FACTORS[f] if i == 0 else None)
-            if abs(v) >= 12:
-                ax.text(start + abs(v) / 2, i, f"{v:+.0f}%", ha="center", va="center", fontsize=8.5, color="white")
-            if v >= 0:
-                left_pos += v
-            else:
-                left_neg += v
-    ax.axvline(0, color=style.TEXT_2, lw=0.8)
-    ax.axvline(100, color=style.TEXT, lw=1, ls="--")
-    ax.text(102, 0.5, "net change = 100%", fontsize=8.5, color=style.TEXT_2, va="center")
-    ax.set_yticks(y, COUNTRIES)
-    ax.invert_yaxis()
-    ax.grid(axis="y", visible=False)
-    ax.set_xlabel("Contribution to the 1990–2022 change in fossil CO₂ (% of net change)")
-    ax.set_title("Wealth drove emissions up; efficiency held them back")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.28), ncol=2, fontsize=8.5)
-    fig.savefig(FIG / "04_lmdi_full_period_shares.png")
-    plt.close(fig)
+fig, axes = plt.subplots(1, 2, figsize=(6.6, 2.9), sharey=True)
+for ax, c in zip(axes, C):
+    k = K[c]
+    ax.plot(k.index, k.C / k.C.iloc[0] * 100, color="black", lw=2.2, label="Fossil CO$_2$")
+    for f in F:
+        ax.plot(k.index, k[f] / k[f].iloc[0] * 100, color=COL[f], lw=1.4, label=NAME[f])
+    ax.axhline(100, color="#999", lw=0.6); ax.set_yscale("log")
+    ax.set_yticks([50, 100, 200, 400, 800, 1600]); ax.set_yticklabels(["50", "100", "200", "400", "800", "1600"])
+    ax.yaxis.set_minor_formatter(plt.NullFormatter()); ax.set_title(f"({'ab'[C.index(c)]}) {c}")
+axes[0].set_ylabel("Index, 1990 = 100 (log scale)")
+h, l = axes[0].get_legend_handles_labels()
+fig.legend(h, l, loc="lower center", ncol=3, fontsize=7.2, bbox_to_anchor=(0.5, -0.08))
+fig.tight_layout(rect=(0, 0.1, 1, 1)); fig.savefig(FIG / "fig2_kaya_indexed.png"); plt.close(fig)
 
+fig, axes = plt.subplots(1, 2, figsize=(6.8, 3.1))
+for ax, c in zip(axes, C):
+    t = lm[(lm.country == c) & lm.period.isin([f"{a}-{b}" for a, b in PER])].reset_index(drop=True)
+    x = np.arange(len(t)); pos = np.zeros(len(t)); neg = np.zeros(len(t))
+    for f in F:
+        v = t[f].values; bot = np.where(v >= 0, pos, neg)
+        ax.bar(x, v, bottom=bot, color=COL[f], width=0.65, edgecolor="white", lw=0.6, label=NAME[f])
+        pos += np.where(v >= 0, v, 0); neg += np.where(v < 0, v, 0)
+    ax.scatter(x, t.total, color="black", s=14, zorder=5, label="Net change")
+    ax.axhline(0, color="#555", lw=0.6)
+    ax.set_xticks(x, [lab(a, b) for a, b in PER], fontsize=7)
+    ax.set_title(f"({'ab'[C.index(c)]}) {c}"); ax.set_ylabel("Change in fossil CO$_2$ (Mt)")
+h, l = axes[0].get_legend_handles_labels()
+fig.legend(h, l, loc="lower center", ncol=3, fontsize=7.2, bbox_to_anchor=(0.5, -0.08))
+fig.tight_layout(rect=(0, 0.1, 1, 1)); fig.savefig(FIG / "fig3_lmdi_periods.png"); plt.close(fig)
 
-def fig_decoupling(dec):
-    fig, ax = plt.subplots(figsize=(10, 3.8))
-    for c in COUNTRIES:
-        t = dec[dec.country == c]
-        ax.plot([short(p) for p in t.period], t.elasticity, marker="o", ms=7, color=PEER_COLORS[c], lw=1.8, label=c)
-    ax.axhspan(0, 0.8, color=style.GRID, alpha=0.6, lw=0)
-    ax.axhline(0.8, color=style.TEXT_2, lw=0.8, ls="--")
-    ax.axhline(1.2, color=style.TEXT_2, lw=0.8, ls="--")
-    ax.axhline(0, color=style.TEXT_2, lw=0.8)
-    ax.text(6.35, 0.4, "weak\ndecoupling", fontsize=8, color=style.TEXT_2, va="center")
-    ax.text(6.35, 1.0, "coupling", fontsize=8, color=style.TEXT_2, va="center")
-    ax.text(6.35, 1.6, "negative\ndecoupling", fontsize=8, color=style.TEXT_2, va="center")
-    ax.set_xlim(-0.3, 7.1)
-    ax.set_ylabel("Tapio elasticity\n(% change CO₂ / % change GDP)")
-    ax.set_title("Is economic growth decoupling from CO₂?")
-    ax.grid(axis="x", visible=False)
-    ax.legend(loc="upper left")
-    fig.savefig(FIG / "05_tapio_decoupling.png")
-    plt.close(fig)
+fig, ax = plt.subplots(figsize=(6.3, 2.8))
+for c in C:
+    t = dec[(dec.country == c) & dec.period.isin([f"{a}-{b}" for a, b in PER])]
+    ax.plot(range(len(t)), t.e, marker="o", ms=5, color=PC[c], lw=1.6, label=c)
+ax.axhspan(0, 0.8, color="#eeeeee", lw=0)
+for yv in (0.8, 1.2): ax.axhline(yv, color="#777", lw=0.6, ls="--")
+ax.axhline(0, color="#555", lw=0.6)
+ax.set_xticks(range(7), [f"{a}–{str(b)[2:]}" for a, b in PER], fontsize=7.5)
+ax.set_ylabel("Tapio elasticity"); ax.legend(loc="upper left")
+ax.text(6.45, 0.4, "weak\ndecoupling", fontsize=6.5, color="#555", va="center")
+ax.text(6.45, 1.0, "coupling", fontsize=6.5, color="#555", va="center")
+ax.set_xlim(-0.3, 7.2)
+fig.savefig(FIG / "fig5_tapio_decoupling.png"); plt.close(fig)
 
+p = d[d.country == "Pakistan"].set_index("year").loc[1990:END]
+fig, axes = plt.subplots(1, 2, figsize=(6.8, 2.8))
+axes[0].stackplot(p.index, p.coal_co2, p.oil_co2, p.gas_co2, colors=["#444444", "#E07B39", "#2F6DB5"], labels=["Coal", "Oil", "Gas"], alpha=0.9)
+axes[0].set_ylabel("Fossil CO$_2$ (Mt)"); axes[0].set_title("(a) Pakistan: fossil CO$_2$ by fuel")
+axes[0].legend(loc="upper left", fontsize=7.5); axes[0].set_xlim(1990, END)
+axes[1].plot(K["Pakistan"].index, K["Pakistan"].ci, color="#2A9D8F", lw=1.8, label="Pakistan")
+axes[1].plot(K["China"].index, K["China"].ci, color="#E07B39", lw=1.8, label="China")
+axes[1].axvspan(2015, 2020, color="#eeeeee", lw=0)
+axes[1].set_ylabel("t CO$_2$ per MWh primary energy"); axes[1].set_title("(b) Carbon intensity of energy")
+axes[1].legend(loc="lower left", fontsize=7.5); axes[1].set_xlim(1990, END)
+fig.tight_layout(); fig.savefig(FIG / "fig4_pakistan_fuel_mix.png"); plt.close(fig)
 
-def fig_scenarios(k, sc):
-    fig, ax = plt.subplots(figsize=(10, 4))
-    ax.plot(k.index, k["C"], color=style.TEXT, lw=2, label="Historical (fossil CO₂)")
-    cols = [style.ORANGE, style.BLUE, style.AQUA]
-    for (name, s), col in zip(sc.items(), cols):
-        ax.plot(s.index, s.values, color=col, lw=2, ls="--", label=name)
-        ax.text(s.index[-1] + 0.3, s.values[-1], f"{s.values[-1]:.0f} Mt", va="center", fontsize=8.5, color=style.TEXT)
-    ax.set_xlim(START, 2038)
-    ax.set_ylim(0, None)
-    ax.set_ylabel("Fossil CO₂ (Mt)")
-    ax.set_title("Pakistan: illustrative emission pathways to 2035")
-    ax.legend(loc="upper left")
-    fig.savefig(FIG / "06_pakistan_scenarios_2035.png")
-    plt.close(fig)
-
-
-# ------------------------------------------------------------------ main
-def main():
-    d = load()
-    kd = {c: kaya(d, c) for c in COUNTRIES}
-    pd.concat({c: kd[c] for c in COUNTRIES}, names=["country", "year"]).to_csv(PROC / "kaya_factors.csv")
-
-    rows, dec_rows = [], []
-    for c in COUNTRIES:
-        k = kd[c]
-        for y0, y1 in PERIODS + [(START, END)]:
-            rows.append({"country": c, "period": f"{y0}–{y1}", **lmdi(k, y0, y1)})
-            if (y0, y1) != (START, END):
-                dc = k.at[y1, "C"] / k.at[y0, "C"] - 1
-                dg = k.at[y1, "gdp"] / k.at[y0, "gdp"] - 1
-                e, st = tapio(dc, dg)
-                dec_rows.append({"country": c, "period": f"{y0}–{y1}", "co2_change_%": dc * 100,
-                                 "gdp_change_%": dg * 100, "elasticity": e, "state": st})
-    lm = pd.DataFrame(rows)
-    assert lm["residual"].abs().max() < 1e-8, "LMDI is not exact"
-    dec = pd.DataFrame(dec_rows)
-    lm.round(2).to_csv(RES / "lmdi_decomposition.csv", index=False)
-    dec.round(3).to_csv(RES / "tapio_decoupling.csv", index=False)
-
-    sc, rates, defs = scenarios(kd["Pakistan"])
-    sc.round(1).to_csv(RES / "pakistan_scenarios.csv", index_label="year")
-
-    fig_trends(d)
-    fig_indexed(kd)
-    fig_lmdi(lm)
-    fig_lmdi_share(lm)
-    fig_decoupling(dec)
-    fig_scenarios(kd["Pakistan"], sc)
-
-    full = lm[lm.period == f"{START}–{END}"].set_index("country")
-    pc = d[d.year == 2024].set_index("country")["co2_per_capita"]
-    summary = {
-        "fossil_co2_Mt": {c: {str(START): round(kd[c].at[START, "C"], 1), str(END): round(kd[c].at[END, "C"], 1),
-                              "ratio": round(kd[c].at[END, "C"] / kd[c].at[START, "C"], 2)} for c in COUNTRIES},
-        "lmdi_full_period_Mt": {c: {k: round(float(full.at[c, k]), 1) for k in list(FACTORS) + ["total"]} for c in COUNTRIES},
-        "lmdi_full_period_pct_of_net": {c: {k: round(float(full.at[c, k] / full.at[c, "total"] * 100), 1) for k in FACTORS} for c in COUNTRIES},
-        "co2_per_capita_2024_t": {c: round(float(pc[c]), 2) for c in PEERS + ["World"]},
-        "decoupling": dec[["country", "period", "elasticity", "state"]].round(2).to_dict("records"),
-        "pakistan_trend_rates_2010_22_%": {k: round(v * 100, 2) for k, v in rates.items()},
-        "pakistan_2035_Mt": {k: round(float(v.iloc[-1]), 1) for k, v in sc.items()},
-    }
-    (RES / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()
+fig, ax = plt.subplots(figsize=(6.3, 2.8))
+ax.plot(kp.index, kp.C, color="black", lw=1.8, label="Historical")
+for (nm, col, lb) in [("Trend", "#E07B39", "Trend (2010–24 rates)"), ("Efficiency", "#2F6DB5", "Efficiency push"),
+                      ("Efficiency+clean", "#2A9D8F", "Efficiency + clean energy")]:
+    ax.plot(S.index, S[nm], color=col, lw=1.6, ls="--", label=lb)
+    ax.text(2035.4, S.at[2035, nm], f"{S.at[2035, nm]:.0f} Mt", va="center", fontsize=7)
+ax.set_xlim(1990, 2039); ax.set_ylim(0, None); ax.set_ylabel("Fossil CO$_2$ (Mt)"); ax.legend(loc="upper left", fontsize=7.5)
+fig.savefig(FIG / "fig6_scenarios.png"); plt.close(fig)
+print("figures done")
